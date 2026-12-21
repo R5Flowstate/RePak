@@ -44,6 +44,38 @@ S30 client writers (`"target": "s30"` in the build settings):
 `"target"` defaults to `"s21"`. An S30 build takes `s30ShaderDir` (converted
 DXIL files) and/or `s30Dxc` (or `R5F_S30_DXC`); a dedi build cannot target S30.
 
+### Retail S30 materials (`$s30Template`)
+
+A retail S30 material JSON (RSX export, `.uber` beside it) packs unchanged into a
+`"target": "s30"` pak once its retail head is attached. Without a template the matl
+writer resolves the normal-texture bind slot from the material's shaderset
+(`Material_NormalSlotS30`), so the material's `shds` v15 + pixel `shdr` v21 must be in
+the pak or Repak stops with `Material shaderset 0x... is not in this pak`.
+
+1. Export materials with RSX `--texturenames guid` (JSON + `.uber`, full paths).
+2. Decompress the retail S30 paks that ship the materials with
+   `rsx -nogui -nocachedb -decompresspak <pak>`; pass them in load order.
+3. Run `python tools/s30/add_s30_templates.py <rsx export dir> <dec retail pak> [...]`.
+   Materials match by full relative path (`StringToGuid(material/.../name.rpak)`), not
+   by stem. The tool writes `$s30Template` (the material's own 200-byte S30 head as
+   400 hex chars) and `$s30CpuVersion` (CPU head `+0x0C`; inline-uber flag 4 materials
+   read the CPU head pointer at `+0xB8`). `--dry-run` reports without writing;
+   `--strict` exits 1 if any JSON is not in the retail paks.
+4. Pack with `"target": "s30"`. The JSON supplies identity, name, surfaces, pass
+   materials, shaderset, texture slots, sizes and samplers, plus texture animation;
+   the template keeps the retail snapshot guid (`+0x08`) and every S30-only field
+   (`+0x8D` normal slot, `+0x8E` bindless bit, `+0x9F` uber flags).
+
+The template must be the material's own head (same shaderset and dxState), not a
+lookalike. Templated materials do not get a synthesized `msnp` in the pak: the retail
+snapshot/shader/texture refs must resolve from paks loaded with it. When the retail map
+pak is loaded (e.g. World's Edge `mp_rr_desertlands_mu5.rpak`) that is automatic; on
+another map pack the map-local closure too (`msnp`, colpass material, `shds` + pixel
+`shdr`, map-local textures) or author on common-resident templates, then check with
+`tools/s30/gate_s30_pak.py` (`templates` list in the manifest). A converted/new
+material that has no retail head is left untouched by the tool and needs its shaderset
+and pixel shader staged in the pak instead.
+
 Also:
 
 - `"dedi": true` on a build list emits mdl_ **v10**, aseq **v7** and arig **v4**

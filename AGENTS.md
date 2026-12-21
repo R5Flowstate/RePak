@@ -69,6 +69,27 @@ Dedi 4cc universe is mdl_ aseq arig stgs stlt dtbl txls Ptch. Dedi paks are
 - A dedi build cannot target S30.
 - S30 shader errors are loud: missing `s30ShaderDir`, S21 dims 2/3 set, non-CBV bindings.
 
+### Retail S30 materials (`$s30Template`)
+
+- Run `python tools/s30/add_s30_templates.py <rsx export dir> <dec retail pak>...`
+  (paks in load order) on a `--texturenames guid` export (JSON + `.uber` beside it)
+  before packing `"target": "s30"`. It writes `$s30Template` (the material's own
+  200-byte head as 400 hex chars) and `$s30CpuVersion`.
+- Without a template the matl writer needs the material's `shds` v15 + pixel `shdr` v21
+  in the pak (`Material_NormalSlotS30`), else `Material shaderset 0x... is not in this
+  pak`. Do not solve it by packing retail shaders: template the material.
+- Match by full relative path, `StringToGuid(material/.../name.rpak)` (not by stem).
+- Inline uber (`head +0x9F == 4`): no asset cpu; the CPU head pointer is `head +0xB8`
+  and its version is normally 2. The tool handles both forms.
+- A template keeps the retail snapshot guid and does not synthesize `msnp` in the pak:
+  map-local refs (`msnp`, colpass material, `shds` + `shdr`, map-local textures) must
+  resolve from loaded paks. On the retail map pak that is automatic; on another map
+  pack the closure too and gate with `tools/s30/gate_s30_pak.py` (`templates` in the
+  manifest).
+- The template is that material's own head (same shaderset/dxState), not a lookalike.
+  Materials absent from the retail paks are reported and left untouched: stage their
+  `shds` + `shdr` in the pak or author on a matching retail template.
+
 ## Do
 
 - Extract with RSX in **re-packable** mode (`-exportfullpaths`, materials
