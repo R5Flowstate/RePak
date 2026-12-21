@@ -1,7 +1,8 @@
-# RePak (R5Flowstate / S21)
+# RePak (R5Flowstate)
 
 Builds Respawn RPak archives from JSON asset maps. This fork writes **Season 21
-native asset versions** for the R5Flowstate S21 client, plus a **dedi** path
+native asset versions** for the R5Flowstate S21 client and **Season 30 native
+asset versions** for the S30 client (`"target": "s30"`), plus a **dedi** path
 that routes models and animations back to their S3 versions. Upstream RePak and
 kral's R5Valkyrie fork targeted Titanfall 2, R5Reloaded (S3) and R5Valkyrie.
 
@@ -28,6 +29,21 @@ S21-native writers (what the S21 client actually loads):
 | efct | 16 | 24-byte header + baked ParticleDefinition blob + pointer replay |
 | rui | - | |
 
+S30 client writers (`"target": "s30"` in the build settings):
+
+| 4cc | ver | notes |
+|-----|-----|-------|
+| mdl_ | 20 | S30 mdl_ v20 body (hull bounds read from the studio header) |
+| aseq | 14 | v13 seqdesc + animdesc, payload in `.asqd` (v1) |
+| arig | 7 | |
+| matl | 23 | S30 200-byte header + snapshot block; `$s30Template`, `$s30CpuVersion` |
+| shdr | 21 | authored HLSL via `s30Dxc` (signed, constant buffers only) or converted DXIL from `s30ShaderDir` |
+| shds | 15 | S30 shader set |
+| efct | 35 | S30 baked ParticleDefinition |
+
+`"target"` defaults to `"s21"`. An S30 build takes `s30ShaderDir` (converted
+DXIL files) and/or `s30Dxc` (or `R5F_S30_DXC`); a dedi build cannot target S30.
+
 Also:
 
 - `"dedi": true` on a build list emits mdl_ **v10**, aseq **v7** and arig **v4**
@@ -35,8 +51,6 @@ Also:
 - Header pages are append-only, so pak-load compaction cannot leave unpatched
   descriptors.
 - Per-entry `$assetsDir` lets one pak merge entries from several asset trees.
-- `tools/particle_uber/` converts newer-season particle material uber buffers
-  to the S21 layout.
 
 Asset order inside a manifest: models first, then
 dtbl / shdr / shds / txan / txtr / txtx / matl / aseq / arig / rmap / uiia.
@@ -59,7 +73,8 @@ dtbl / shdr / shds / txan / txtr / txtx / matl / aseq / arig / rmap / uiia.
 ## Introduction
 
 **RePak** converts JSON asset definitions into binary RPak files. This
-R5Flowstate fork is the S21 packer for the R5Flowstate map and content pipeline.
+R5Flowstate fork is the packer for the R5Flowstate map and content pipeline
+(S21 and S30 clients).
 
 ### Key Capabilities
 

@@ -431,7 +431,9 @@ static void Model_FixStaleCompressedVgGroups(studiohdr_v17_t* const studiohdr, c
     }
 }
 
-void Assets::AddModelAsset_v17(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+// The S30 writer takes a model the model converter already made S30: a v20 body (header
+// fields below 0xB4 keep their v17 positions) and Oodle-compressed vertex groups.
+static void Model_InternalAddModel(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry, const bool s30)
 {
     // anim refs come from the manifest entry (populated from the .rson sidecar):
     // $sequences auto-adds aseqs; $animrigs only creates the guid refs.
@@ -507,12 +509,48 @@ void Assets::AddModelAsset_v17(CPakFileBuilder* const pak, const PakGuid_t asset
     char* const rmdlBuf = Model_ReadRMDLFile_v17(rmdlFilePath, &rmdlSize);
     studiohdr_v17_t* const studiohdr = reinterpret_cast<studiohdr_v17_t*>(rmdlBuf);
 
-    Model_FixStaleCompressedVgGroups(studiohdr, rmdlSize, assetPath);
+    if (s30)
+    {
+        // S30 static models carry (min, extent) of the studiohdr hull (+0x44).
+        const Vector3* const hull = reinterpret_cast<const Vector3*>(rmdlBuf + 0x44);
+        pHdr->bbox_min = hull[0];
+        pHdr->bbox_max = Vector3(hull[1].x - hull[0].x, hull[1].y - hull[0].y, hull[1].z - hull[0].z);
 
-    // +0x30/+0x3C stay zero. S21 v17 ships them zero; the engine culls the studiohdr hull.
-    // Newer versions store (min, EXTENT) here -- copying a max into +0x3C is read as a size.
-    pHdr->bbox_min = Vector3(0.0f, 0.0f, 0.0f);
-    pHdr->bbox_max = Vector3(0.0f, 0.0f, 0.0f);
+        // Animated models: retail bounds the posed mesh in a per-model rotated frame. A cube
+        // around the origin that holds the hull under any rotation always contains it.
+        // A rotated root bone moves the frame the same way.
+        bool rotatedRoot = false;
+        const uint16_t linRaw = *reinterpret_cast<const uint16_t*>(rmdlBuf + 218);
+        const size_t lin = static_cast<size_t>(linRaw & 0xFFFE) << (4 * (linRaw & 1));
+        if (lin && lin + 20 <= rmdlSize)
+        {
+            const size_t quatAt = lin + *reinterpret_cast<const uint16_t*>(rmdlBuf + lin + 2 + 2 * 3);
+            if (quatAt + 16 <= rmdlSize)
+                rotatedRoot = fabsf(fabsf(reinterpret_cast<const float*>(rmdlBuf + quatAt)[3]) - 1.0f) > 1e-4f;
+        }
+
+        if (*reinterpret_cast<const uint16_t*>(rmdlBuf + 116) > 1 || rotatedRoot)
+        {
+            float r2 = 0.0f;
+            for (int c = 0; c < 8; ++c)
+            {
+                const float x = hull[c & 1].x, y = hull[(c >> 1) & 1].y, z = hull[(c >> 2) & 1].z;
+                r2 = (std::max)(r2, x * x + y * y + z * z);
+            }
+            const float r = sqrtf(r2);
+            pHdr->bbox_min = Vector3(-r, -r, -r);
+            pHdr->bbox_max = Vector3(2.0f * r, 2.0f * r, 2.0f * r);
+        }
+    }
+    else
+    {
+        Model_FixStaleCompressedVgGroups(studiohdr, rmdlSize, assetPath);
+
+        // +0x30/+0x3C stay zero. S21 v17 ships them zero; the engine culls the studiohdr hull.
+        // Newer versions store (min, EXTENT) here -- copying a max into +0x3C is read as a size.
+        pHdr->bbox_min = Vector3(0.0f, 0.0f, 0.0f);
+        pHdr->bbox_max = Vector3(0.0f, 0.0f, 0.0f);
+    }
 
     //
     // CPU page: physics pointer + sizes. Referenced via the asset's cpu pointer.
@@ -677,8 +715,17 @@ void Assets::AddModelAsset_v17(CPakFileBuilder* const pak, const PakGuid_t asset
         Pak_RegisterGuidRefAtOffset(tex->guid, offset, dataLump, asset);
     }
 
-    asset.InitAsset(hdrLump.GetPointer(), sizeof(ModelAssetHeader_v16_t), cpuLump.GetPointer(), RMDL_VERSION_V17, AssetType::RMDL, streamedVg.streamOffset, streamedVg.streamIndex);
+    asset.InitAsset(hdrLump.GetPointer(), sizeof(ModelAssetHeader_v16_t), cpuLump.GetPointer(), s30 ? 20 : RMDL_VERSION_V17, AssetType::RMDL, streamedVg.streamOffset, streamedVg.streamIndex);
     asset.SetHeaderPointer(hdrLump.data);
 
     pak->FinishAsset();
+}
+void Assets::AddModelAsset_v17(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    Model_InternalAddModel(pak, assetGuid, assetPath, mapEntry, false);
+}
+
+void Assets::AddModelAsset_v20(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    Model_InternalAddModel(pak, assetGuid, assetPath, mapEntry, true);
 }

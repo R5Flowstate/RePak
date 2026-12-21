@@ -6,6 +6,7 @@
 #define PF_KEEP_SERVER 1 << 1 // whether or not to keep server only data
 #define PF_KEEP_CLIENT 1 << 2 // whether or not to keep client only data
 #define PF_DEDI 1 << 3 // build an S3 dedicated-server pak: route mdl_/aseq/arig to the S3 asset versions (v10/v7/v4) instead of S21-native (v17/v11/v6)
+#define PF_S30 1 << 4 // build an S30 client pak: route shdr/shds/matl to the S30 asset versions (v21/v15/v23 + msnp)
 
 #define PAK_HEADER_SIZE_V8 0x80
 #define PAK_HEADER_SIZE_V6 0x58

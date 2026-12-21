@@ -168,6 +168,11 @@ struct ParsedDXShaderData_t
 	int numTextureResources;
 	uint8_t pakShaderType; // eShaderType
 	uint8_t mtlTexSlotCount; // bind point for the last material-provided texture
+	uint8_t normalTextureSlot = 0xFF; // bind point of "normalTexture", 0xFF if unbound
+
+	// SHADER_SRV_COMBO_UBER_PS_* bits of the material textures (bind point < 40) a pixel shader reads.
+	uint64_t srvComboBits = 0;
+	std::string unknownComboTexture; // a material texture with no combo bit
 
 	void EnableFlag(UINT flag) { foundFlags |= flag; };
 };
@@ -179,4 +184,10 @@ public:
 	static const char* GetFormatAsString(DXGI_FORMAT fmt);
 
 	static bool GetParsedShaderData(const char* bytecode, size_t bytecodeLen, ParsedDXShaderData_t* outData);
+
+	// SHADER_SRV_COMBO_UBER_PS_* bit of an uber material texture semantic, -1 if it has none.
+	static int GetSrvComboBit(const char* textureName);
+
+	// Pointer to a container part ("ISG1", "PSV0", ...) and its size, or nullptr.
+	static const char* FindContainerPart(const char* container, size_t containerLen, uint32_t fourCC, uint32_t* outSize);
 };

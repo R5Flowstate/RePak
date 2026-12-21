@@ -24,16 +24,17 @@ static std::unordered_set<PakAssetHandler_s, PakAssetHasher_s> s_pakAssetHandler
 	{"uimg", PakAssetScope_e::kClientOnly, Assets::AddUIImageAsset_v10, Assets::AddUIImageAsset_v10},
 	{"uiia", PakAssetScope_e::kClientOnly, nullptr, Assets::AddUIImageAtlasAsset_v2},
 	{"rlcd", PakAssetScope_e::kClientOnly, Assets::AddLcdScreenEffect_v0, Assets::AddLcdScreenEffect_v0},
-	{"matl", PakAssetScope_e::kClientOnly, Assets::AddMaterialAsset_v12, Assets::AddMaterialAsset_v23},
+	{"matl", PakAssetScope_e::kClientOnly, Assets::AddMaterialAsset_v12, Assets::AddMaterialAsset_v23, nullptr, Assets::AddMaterialAsset_v23_S30},
 	{"mt4a", PakAssetScope_e::kClientOnly, nullptr, Assets::AddMaterialForAspectAsset_v3},
-	{"shdr", PakAssetScope_e::kClientOnly, Assets::AddShaderAsset_v8, Assets::AddShaderAsset_v15},
-	{"shds", PakAssetScope_e::kClientOnly, Assets::AddShaderSetAsset_v8, Assets::AddShaderSetAsset_v12},
+	{"shdr", PakAssetScope_e::kClientOnly, Assets::AddShaderAsset_v8, Assets::AddShaderAsset_v15, nullptr, Assets::AddShaderAsset_v21},
+	{"shds", PakAssetScope_e::kClientOnly, Assets::AddShaderSetAsset_v8, Assets::AddShaderSetAsset_v12, nullptr, Assets::AddShaderSetAsset_v15},
 	{"dtbl", PakAssetScope_e::kAll, Assets::AddDataTableAsset, Assets::AddDataTableAsset},
 	{"stlt", PakAssetScope_e::kAll, nullptr, Assets::AddSettingsLayout_v0},
 	{"stgs", PakAssetScope_e::kAll, nullptr, Assets::AddSettingsAsset_v1},
-	{"mdl_", PakAssetScope_e::kAll, nullptr, Assets::AddModelAsset_v17, Assets::AddModelAsset_v9},
-	{"aseq", PakAssetScope_e::kAll, nullptr, Assets::AddAnimSeqAsset_v11, Assets::AddAnimSeqAsset_v7},
-	{"arig", PakAssetScope_e::kAll, nullptr, Assets::AddAnimRigAsset_v6, Assets::AddAnimRigAsset_v4},
+	{"mdl_", PakAssetScope_e::kAll, nullptr, Assets::AddModelAsset_v17, Assets::AddModelAsset_v9, Assets::AddModelAsset_v20},
+	{"aseq", PakAssetScope_e::kAll, nullptr, Assets::AddAnimSeqAsset_v11, Assets::AddAnimSeqAsset_v7, Assets::AddAnimSeqAsset_v14},
+	{"arig", PakAssetScope_e::kAll, nullptr, Assets::AddAnimRigAsset_v6, Assets::AddAnimRigAsset_v4, Assets::AddAnimRigAsset_v7},
+	{"asqd", PakAssetScope_e::kClientOnly, nullptr, nullptr, nullptr, Assets::AddAnimSeqDataAsset_v1},
 	{"txls", PakAssetScope_e::kAll, nullptr, Assets::AddTextureListAsset_v1},
 	{"txtx", PakAssetScope_e::kAll, nullptr, Assets::AddTextureExtraAsset_v2},
 	{"rson", PakAssetScope_e::kAll, nullptr, Assets::AddRSONAsset_v1},
@@ -44,7 +45,7 @@ static std::unordered_set<PakAssetHandler_s, PakAssetHasher_s> s_pakAssetHandler
 	{"font", PakAssetScope_e::kClientOnly, Assets::AddFontAtlasAsset_v7, Assets::AddFontAtlasAsset_v7},
 	{"wrap", PakAssetScope_e::kAll, nullptr, Assets::AddWrapAsset_v7},
 	{"rmap", PakAssetScope_e::kAll, nullptr, Assets::AddMapAsset_v4},
-	{"efct", PakAssetScope_e::kClientOnly, nullptr, Assets::AddEffectAsset_v16}
+	{"efct", PakAssetScope_e::kClientOnly, nullptr, Assets::AddEffectAsset_v16, nullptr, Assets::AddEffectAsset_v35}
 };
 
 void CPakFileBuilder::AddJSONAsset(const PakAssetHandler_s& assetHandler, const char* const assetPath, const rapidjson::Value& file)
@@ -75,9 +76,12 @@ void CPakFileBuilder::AddJSONAsset(const PakAssetHandler_s& assetHandler, const 
 	{
 		// S3 dedicated-server build: prefer the dedi (S3-version) writer when one
 		// is registered for this type, otherwise fall back to the S21-native writer.
-		targetFunc = (IsFlagSet(PF_DEDI) && assetHandler.func_r5_dedi)
-			? assetHandler.func_r5_dedi
-			: assetHandler.func_r5;
+		if (IsFlagSet(PF_DEDI) && assetHandler.func_r5_dedi)
+			targetFunc = assetHandler.func_r5_dedi;
+		else if (IsFlagSet(PF_S30) && assetHandler.func_r5_s30)
+			targetFunc = assetHandler.func_r5_s30;
+		else
+			targetFunc = assetHandler.func_r5;
 		break;
 	}
 	}
@@ -476,6 +480,11 @@ void CPakFileBuilder::GenerateAssetDependents()
 
 PakPageLump_s CPakFileBuilder::CreatePageLump(const size_t size, const int flags, const int alignment, void* const buf)
 {
+	// The S30 loader streams headers out of their pages: it skips the gap before each
+	// header but not padding after the last one, so a padded header desyncs the stream.
+	if (IsFlagSet(PF_S30) && (flags & SF_HEAD) && IALIGN(size, static_cast<size_t>(alignment)) != size)
+		Error("S30 header of %zu bytes is not a multiple of its %i-byte alignment.\n", size, alignment);
+
 	return m_pageBuilder.CreatePageLump(static_cast<int>(size), flags, alignment, buf);
 }
 
@@ -1124,6 +1133,10 @@ void CPakFileBuilder::BuildFromMap(const js::Document& doc)
 	// '-compress' step, so this is just the base.
 	m_Header.flags = static_cast<uint16_t>(JSON_GetValueOrDefault(doc, "headerFlags", 0));
 
+	// On S30, 0x20 marks a signed pak; ours carry no signature.
+	if (IsFlagSet(PF_S30))
+		m_Header.flags &= ~0x20;
+
 	const char* const pakName = JSON_GetValueOrDefault(doc, "name", DEFAULT_RPAK_NAME);
 
 	// print parsed settings
@@ -1136,10 +1149,14 @@ void CPakFileBuilder::BuildFromMap(const js::Document& doc)
 	SetPath(std::string(m_buildSettings->GetOutputPath()) + pakName + ".rpak");
 	LoadStreamReuseMap();
 
-	// create file stream from path created above
+	// Built beside the final name and renamed on success, so the .rpak name only ever holds a complete pak.
+	const std::string writePath = m_pakFilePath + ".partial";
+	std::error_code removeError;
+	fs::remove(writePath, removeError);
+
 	BinaryIO out;
-	if (!out.Open(m_pakFilePath, BinaryIO::Mode_e::ReadWriteCreate))
-		Error("Failed to open output pak file \"%s\".\n", m_pakFilePath.c_str());
+	if (!out.Open(writePath, BinaryIO::Mode_e::ReadWriteCreate))
+		Error("Failed to open output pak file \"%s\".\n", writePath.c_str());
 
 	Log("*** building pak file \"%s\".\n", m_pakFilePath.c_str());
 
@@ -1235,7 +1252,7 @@ void CPakFileBuilder::BuildFromMap(const js::Document& doc)
 	if (compressLevel > 0 && decompressedFileSize > Pak_GetHeaderSize(m_Header.fileVersion))
 	{
 		const int workerCount = JSON_GetValueOrDefault(doc, "compressWorkers", 0);
-		compressedFileSize = Pak_EncodeStreamAndSwap(out, compressLevel, workerCount, GetVersion(), m_pakFilePath.c_str());
+		compressedFileSize = Pak_EncodeStreamAndSwap(out, compressLevel, workerCount, GetVersion(), writePath.c_str());
 
 		// set the header flags indicating this pak is compressed using zstandard.
 		m_Header.flags |= PAK_HEADER_FLAGS_ZSTD_ENCODED;
@@ -1282,4 +1299,10 @@ void CPakFileBuilder::BuildFromMap(const js::Document& doc)
 	Log("*** built pak file \"%s\" with %zu assets, totaling %zd bytes (stream-reuse hits %zu).\n",
 		m_pakFilePath.c_str(), GetAssetCount(), out.GetSize(), m_streamReuseHits);
 	out.Close();
+
+	std::error_code renameError;
+	fs::rename(writePath, m_pakFilePath, renameError);
+
+	if (renameError)
+		Error("Failed to move \"%s\" to \"%s\": %s\n", writePath.c_str(), m_pakFilePath.c_str(), renameError.message().c_str());
 }

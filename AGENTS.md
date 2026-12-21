@@ -2,8 +2,8 @@
 
 Human overview: `README.md`. Pipeline pairing: RSX extract → this packer.
 
-Writes **S21-native** asset versions. `"dedi": true` routes mdl_ / aseq / arig
-to **S3** versions.
+Writes **S21-native** asset versions by default and **S30-native** versions with
+`"target": "s30"`. `"dedi": true` routes mdl_ / aseq / arig to **S3** versions.
 
 ## Build
 
@@ -52,6 +52,22 @@ repak -decompress <pak>
 `"dedi": true`: mdl_ **v10**, aseq **v7**, arig **v4**; skip VG/materials.
 Dedi 4cc universe is mdl_ aseq arig stgs stlt dtbl txls Ptch. Dedi paks are
 **zstd** (`compressLevel` 6), not oodle.
+
+## S30 writers (`"target": "s30"`)
+
+| 4cc | ver | notes |
+|-----|-----|-------|
+| mdl_ | 20 | input is an S30 v20 body (rmdlconv -targetversion 20); hull bounds from the header |
+| aseq | 14 | v13 seqdesc/animdesc, payload in `.asqd` (asqd v1) |
+| arig | 7 | |
+| matl | 23 | S30 200-byte header + snapshot block; `$s30Template` (retail hex header), `$s30CpuVersion` |
+| shdr | 21 | authored HLSL via `s30Dxc` (signed, constant buffers only) or converted DXIL from `s30ShaderDir` |
+| shds | 15 | |
+| efct | 35 | S30 baked ParticleDefinition |
+
+- Build settings: `"target": "s21" | "s30"`, `s30ShaderDir`, `s30Dxc` (env `R5F_S30_DXC`).
+- A dedi build cannot target S30.
+- S30 shader errors are loud: missing `s30ShaderDir`, S21 dims 2/3 set, non-CBV bindings.
 
 ## Do
 

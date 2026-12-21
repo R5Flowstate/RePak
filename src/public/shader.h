@@ -111,3 +111,27 @@ struct ShaderByteCode_t
 };
 
 static_assert(sizeof(ShaderByteCode_t) == 0x18);
+// S30 shader header (48 bytes). There is no entry count: the engine sizes the entry table as
+// (variantStride ? 2 : 1), doubled per nonzero dims[0..2], and picks entry
+// variant * variantStride + path * dims[1] (path 1 = vertex pulling). Entries whose index
+// shares a bit with dims[2] are debug permutations the loader skips.
+struct ShaderAssetHeader_v21_t
+{
+    PagePtr_t name;
+
+    eShaderType type;
+    uint8_t envType;              // always 0xFF
+    uint8_t variantStride;
+    uint8_t dims[3];              // [0] unused, [1] path stride, [2] debug stride
+    uint8_t _padding[2];
+
+    PagePtr_t hwShaders;          // 24 bytes per entry, filled at load
+    PagePtr_t shaderInputFlags;   // 16 bytes per entry
+    uint64_t srvComboBits;        // SHADER_SRV_COMBO_UBER_PS_* of the material textures read
+    PagePtr_t costInfo;           // 4 bytes per entry
+};
+static_assert(sizeof(ShaderAssetHeader_v21_t) == 48);
+static_assert(offsetof(ShaderAssetHeader_v21_t, variantStride) == 0x0A);
+static_assert(offsetof(ShaderAssetHeader_v21_t, dims) == 0x0B);
+static_assert(offsetof(ShaderAssetHeader_v21_t, hwShaders) == 0x10);
+static_assert(offsetof(ShaderAssetHeader_v21_t, srvComboBits) == 0x20);

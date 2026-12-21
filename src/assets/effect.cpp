@@ -25,11 +25,11 @@ static bool Effect_ReadGuidArray(const std::string& path, std::vector<PakGuid_t>
 	return true;
 }
 
-// efct v16: 24-byte GUID-array header + cpu blob. Pointers in the blob are blob-relative.
-void Assets::AddEffectAsset_v16(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+// efct v16 / v35: 24-byte GUID-array header + cpu blob. Pointers in the blob are blob-relative.
+// The two builds share the header, the blob's leading 0x28 bytes and the page layout; the blob
+// itself (parms size, operator and child-info strides) is the converter's.
+static void Effect_InternalAdd(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const int assetVersion)
 {
-	UNUSED(mapEntry);
-
 	const std::string basePath = pak->GetAssetPath() + assetPath;
 
 	BinaryIO def;
@@ -119,8 +119,20 @@ void Assets::AddEffectAsset_v16(CPakFileBuilder* const pak, const PakGuid_t asse
 			pak->AddPointer(hdrLump, offsetof(EffectAssetHeader_v16_t, assetRefs), refsLump, assetBase);
 	}
 
-	asset.InitAsset(hdrLump.GetPointer(), sizeof(EffectAssetHeader_v16_t), defLump.GetPointer(), EFCT_VERSION_V16, AssetType::EFCT);
+	asset.InitAsset(hdrLump.GetPointer(), sizeof(EffectAssetHeader_v16_t), defLump.GetPointer(), assetVersion, AssetType::EFCT);
 	asset.SetHeaderPointer(hdrLump.data);
 
 	pak->FinishAsset();
+}
+
+void Assets::AddEffectAsset_v16(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+	UNUSED(mapEntry);
+	Effect_InternalAdd(pak, assetGuid, assetPath, EFCT_VERSION_V16);
+}
+
+void Assets::AddEffectAsset_v35(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+	UNUSED(mapEntry);
+	Effect_InternalAdd(pak, assetGuid, assetPath, EFCT_VERSION_V35);
 }

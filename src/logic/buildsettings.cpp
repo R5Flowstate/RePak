@@ -40,6 +40,32 @@ void CBuildSettings::Init(const js::Document& doc, const char* const buildMapFil
 	if (isDedi)
 		AddFlags(PF_DEDI);
 
+	const char* const target = JSON_GetValueOrDefault(doc, "target", static_cast<const char*>("s21"));
+
+	if (!_stricmp(target, "s30"))
+	{
+		if (isDedi)
+			Error("A dedi build cannot target S30.\n");
+
+		AddFlags(PF_S30);
+
+		m_s30ShaderDir = JSON_GetValueOrDefault(doc, "s30ShaderDir", static_cast<const char*>(""));
+
+		if (!m_s30ShaderDir.empty())
+		{
+			Utils::AppendSlash(m_s30ShaderDir);
+			Utils::ResolvePath(m_s30ShaderDir, m_buildMapPath);
+		}
+
+		const char* const dxcEnv = getenv("R5F_S30_DXC");
+		m_s30DxcPath = JSON_GetValueOrDefault(doc, "s30Dxc", static_cast<const char*>(dxcEnv ? dxcEnv : ""));
+
+		if (!m_s30DxcPath.empty())
+			Utils::ResolvePath(m_s30DxcPath, m_buildMapPath);
+	}
+	else if (_stricmp(target, "s21"))
+		Error("Unknown build target \"%s\" (expected \"s21\" or \"s30\").\n", target);
+
 	// Should dev-only data be kept - e.g. texture asset names, shader names, etc.
 	if (JSON_GetValueOrDefault(doc, "keepDevOnly", false))
 		AddFlags(PF_KEEP_DEV);

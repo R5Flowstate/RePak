@@ -58,6 +58,7 @@ static void ShaderSet_AutoAddEmbeddedShader(CPakFileBuilder* const pak, const CM
 		{
 		case 8:  shaderVersion = 8;  break;
 		case 12: shaderVersion = 15; break;
+		case 15: shaderVersion = 21; break;
 		default: shaderVersion = 12; break;
 		}
 
@@ -125,6 +126,17 @@ void ShaderSet_InternalCreateSet(CPakFileBuilder* const pak, const char* const a
 	hdr->firstResourceBindPoint = shaderSet->firstResourceBindPoint;
 	hdr->numResources = shaderSet->numResources;
 
+	if constexpr (sizeof(ShaderSetAssetHeader_t) == 80)
+	if (assetVersion == 15)
+	{
+		// S30 drops the input-flags qword: the texture/sampler/resource counts move up
+		// to +0x10, and +0x3A (instancing support) is clear on every S30 set.
+		uint8_t* const raw = reinterpret_cast<uint8_t*>(hdr);
+		memcpy(raw + 0x10, raw + 0x18, 8);
+		memset(raw + 0x18, 0, 8);
+		raw[0x3A] = 0;
+	}
+
 	asset.InitAsset(
 		hdrChunk.GetPointer(), sizeof(ShaderSetAssetHeader_t),
 		PagePtr_t::NullPtr(), assetVersion, AssetType::SHDS);
@@ -160,7 +172,8 @@ bool ShaderSet_AutoAddShaderSet(CPakFileBuilder* const pak, const PakGuid_t asse
 	switch (assetVersion)
 	{
 	case 8:  ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v8_t>(pak, assetGuid, assetPath, assetVersion); break;
-	case 12: ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v12_t>(pak, assetGuid, assetPath, assetVersion); break;
+	case 12:
+	case 15: ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v12_t>(pak, assetGuid, assetPath, assetVersion); break;
 	default: ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v11_t>(pak, assetGuid, assetPath, assetVersion); break;
 	}
 
@@ -183,4 +196,24 @@ void Assets::AddShaderSetAsset_v12(CPakFileBuilder* const pak, const PakGuid_t a
 {
 	UNUSED(mapEntry);
 	ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v12_t>(pak, assetGuid, assetPath, 12);
+}
+
+void Assets::AddShaderSetAsset_v15(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+	const char* vertexName = nullptr;
+
+	if (!JSON_GetValue(mapEntry, "$vertexShader", vertexName))
+	{
+		ShaderSet_InternalAddShaderSet<ShaderSetAssetHeader_v12_t>(pak, assetGuid, assetPath, 15);
+		return;
+	}
+
+	// Authored S30 set: the shader guids come from the manifest. Authored shaders bind
+	// constant buffers only, so every resource count stays zero.
+	const char* pixelName = nullptr;
+	CMultiShaderWrapperIO::ShaderSet_t shaderSet;
+	shaderSet.vertexShaderGuid = Pak_ParseGuidFromMap(mapEntry, "$vertexShader", "vertex shader", vertexName, true);
+	shaderSet.pixelShaderGuid = Pak_ParseGuidFromMap(mapEntry, "$pixelShader", "pixel shader", pixelName, true);
+
+	ShaderSet_InternalCreateSet<ShaderSetAssetHeader_v12_t>(pak, assetPath, &shaderSet, assetGuid, 15);
 }

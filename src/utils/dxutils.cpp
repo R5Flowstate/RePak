@@ -487,7 +487,20 @@ bool DXUtils::GetParsedShaderData(const char* bytecode, size_t /*bytecodeLen*/, 
 					outData->numTextureResources++;
 
 					if (resource->BindPoint < 40)
+					{
 						outData->mtlTexSlotCount = static_cast<uint8_t>(resource->BindPoint) + 1;
+
+						const char* const texName = resource->name(blob->GetBlobData());
+						const int comboBit = DXUtils::GetSrvComboBit(texName);
+
+						if (comboBit >= 0)
+							outData->srvComboBits |= 1ull << comboBit;
+						else if (strlen(texName) > 7 && !strcmp(texName + strlen(texName) - 7, "Texture") && outData->unknownComboTexture.empty())
+							outData->unknownComboTexture = texName;
+
+						if (!strcmp(texName, "normalTexture"))
+							outData->normalTextureSlot = static_cast<uint8_t>(resource->BindPoint);
+					}
 				}
 
 				if (outData->numTextureResources > 0 && resource->Type != D3D_SHADER_INPUT_TYPE::D3D_SIT_TEXTURE)
@@ -497,4 +510,61 @@ bool DXUtils::GetParsedShaderData(const char* bytecode, size_t /*bytecodeLen*/, 
 	}
 
 	return true;
+}
+int DXUtils::GetSrvComboBit(const char* textureName)
+{
+	static const char* const s_comboTextures[] = {
+		"albedoTexture", "albedo2Texture", "normalTexture", "normal2Texture",
+		"glossTexture", "gloss2Texture", "specTexture", "spec2Texture",
+		"emissiveTexture", "emissive2Texture", "aoTexture", "ao2Texture",
+		"cavityTexture", "cavity2Texture", "opacityMultiplyTexture", "opacityMultiply2Texture",
+		"detailTexture", "detail2Texture", "detailNormalTexture", "detailNormal2Texture",
+		"emissiveMultiplyTexture", "emissiveMultiply2Texture", "scatterThicknessTexture", "scatterThickness2Texture",
+		"transmittanceTintTexture", "transmittanceTint2Texture", "anisoSpecDirTexture", "anisoSpecDir2Texture",
+		"uvDistortionTexture", "uvDistortion2Texture",
+	};
+
+	for (int i = 0; i < ARRAYSIZE(s_comboTextures); ++i)
+	{
+		if (!strcmp(s_comboTextures[i], textureName))
+			return i;
+	}
+
+	// Bits 30..33 are not mapped; 34 is set by every S30 PS that binds layerBlendTexture and by no other.
+	if (!strcmp(textureName, "layerBlendTexture"))
+		return 34;
+
+	return -1;
+}
+
+const char* DXUtils::FindContainerPart(const char* container, size_t containerLen, uint32_t fourCC, uint32_t* outSize)
+{
+	if (containerLen < sizeof(DXBCHeader))
+		return nullptr;
+
+	const DXBCHeader* const hdr = reinterpret_cast<const DXBCHeader*>(container);
+
+	if (!hdr->isValid() || sizeof(DXBCHeader) + hdr->BlobCount * sizeof(uint32_t) > containerLen)
+		return nullptr;
+
+	for (uint32_t i = 0; i < hdr->BlobCount; ++i)
+	{
+		const uint32_t offset = hdr->BlobOffset(i);
+
+		if (offset + sizeof(DXBCBlobHeader) > containerLen)
+			return nullptr;
+
+		const DXBCBlobHeader* const part = hdr->pBlob(i);
+
+		if (part->BlobFourCC != fourCC)
+			continue;
+
+		if (offset + sizeof(DXBCBlobHeader) + part->BlobSize > containerLen)
+			return nullptr;
+
+		*outSize = part->BlobSize;
+		return reinterpret_cast<const char*>(part->GetBlobData());
+	}
+
+	return nullptr;
 }

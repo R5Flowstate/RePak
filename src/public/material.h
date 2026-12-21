@@ -558,6 +558,14 @@ static_assert(sizeof(MaterialAssetHeader_v15_t) == 256);
 // v23 has one dxState (0x90-0xBF) and a params block where v15 had dxStates[2] (0x90-0xEF):
 // materialType sits at 0xCA (0xF2 in v15), textureAnimation at 0xD0 (0xF8), plus a float
 // param at 0xE8 (1.0 default).
+// S30 material header: 200 bytes; +0x08 = msnp snapshot guid, texture animation guid at +0xA8.
+#define MATL_S30_HEADER_SIZE 200
+#define MATL_S30_SNAPSHOT 0x08
+#define MATL_S30_TEXTURE_ANIMATION 0xA8
+#define MATL_S30_UBER_FLAGS 0x9F
+#define MATL_S30_UBER_INLINE 4    // constants read through MATL_S30_INLINE_CPU, no asset cpu block
+#define MATL_S30_INLINE_CPU 0xB8  // MaterialCPUHeader* in a permanent cpu page
+
 struct __declspec(align(16)) MaterialAssetHeader_v23_t
 {
 	uint64_t vftableReserved;

@@ -133,3 +133,72 @@ void Assets::AddAnimRigAsset_v6(CPakFileBuilder* const pak, const PakGuid_t asse
 
     pak->FinishAsset();
 }
+
+// S30-native arig v7: the v6 header, with the name pointer aimed at the copy inside the .rrig.
+// Layout: [rrig (IALIGN8)][sequence guid array].
+void Assets::AddAnimRigAsset_v7(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    uint32_t sequenceCount = 0;
+    PakGuid_t* const sequenceRefs = AnimSeq_AutoAddSequenceRefs(pak, &sequenceCount, mapEntry);
+
+    const std::string rigFilePath = pak->GetAssetPath() + assetPath;
+    BinaryIO rigInput;
+    if (!rigInput.Open(rigFilePath, BinaryIO::Mode_e::Read))
+        Error("Failed to open anim rig asset \"%s\".\n", assetPath);
+
+    const size_t rrigSize = rigInput.GetSize();
+    std::vector<uint8_t> rrig(rrigSize);
+    rigInput.Read(rrig.data(), rrigSize);
+    rigInput.Close();
+
+    const size_t nameBufLen = strlen(assetPath) + 1;
+    size_t nameOffset = rrigSize;
+
+    for (size_t i = 0; i + nameBufLen <= rrigSize; ++i)
+    {
+        if (memcmp(&rrig[i], assetPath, nameBufLen) == 0)
+        {
+            nameOffset = i;
+            break;
+        }
+    }
+
+    if (nameOffset == rrigSize)
+        Error("Anim rig \"%s\" does not carry its asset name.\n", assetPath);
+
+    PakAsset_t& asset = pak->BeginAsset(assetGuid, assetPath);
+
+    PakPageLump_s hdrChunk = pak->CreatePageLump(sizeof(AnimRigAssetHeader_v6_t), SF_HEAD, 8);
+    AnimRigAssetHeader_v6_t* const pHdr = reinterpret_cast<AnimRigAssetHeader_v6_t*>(hdrChunk.data);
+
+    const size_t rrigBufLen = IALIGN8(rrigSize);
+    const size_t sequenceRefBufLen = sequenceCount * sizeof(PakGuid_t);
+
+    PakPageLump_s rigChunk = pak->CreatePageLump(rrigBufLen + sequenceRefBufLen, SF_CPU, 8);
+    memcpy(rigChunk.data, rrig.data(), rrigSize);
+
+    pak->AddPointer(hdrChunk, offsetof(AnimRigAssetHeader_v6_t, data), rigChunk, 0);
+    pak->AddPointer(hdrChunk, offsetof(AnimRigAssetHeader_v6_t, name), rigChunk, nameOffset);
+
+    if (sequenceRefs)
+    {
+        memcpy(&rigChunk.data[rrigBufLen], sequenceRefs, sequenceRefBufLen);
+        delete[] sequenceRefs;
+
+        pHdr->sequenceCount = static_cast<uint16_t>(sequenceCount);
+        pak->AddPointer(hdrChunk, offsetof(AnimRigAssetHeader_v6_t, pSequences), rigChunk, rrigBufLen);
+
+        for (uint32_t i = 0; i < sequenceCount; ++i)
+        {
+            const size_t offset = rrigBufLen + (i * sizeof(PakGuid_t));
+            const PakGuid_t guid = *reinterpret_cast<PakGuid_t*>(&rigChunk.data[offset]);
+
+            Pak_RegisterGuidRefAtOffset(guid, offset, rigChunk, asset);
+        }
+    }
+
+    asset.InitAsset(hdrChunk.GetPointer(), sizeof(AnimRigAssetHeader_v6_t), PagePtr_t::NullPtr(), ARIG_VERSION_V7, AssetType::ARIG);
+    asset.SetHeaderPointer(hdrChunk.data);
+
+    pak->FinishAsset();
+}

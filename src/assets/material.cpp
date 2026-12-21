@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "assets.h"
 #include "public/material.h"
+#include "public/shaderset.h"
+#include "utils/dxutils.h"
+#include "logic/rtech.h"
 
 #undef GetObject
 
@@ -341,7 +344,7 @@ static const uint8_t s_s21SknpUberTail96[96] =
 
 template <typename MaterialShaderBuffer_t>
 static void Material_AddUberData(CPakFileBuilder* const pak, MaterialAsset_t* const matlAsset, const rapidjson::Value& mapEntry,
-    PakPageLump_s& uberBufChunk, size_t& staticBufSize)
+    PakPageLump_s& uberBufChunk, size_t& staticBufSize, const int pageFlags = SF_CPU | SF_TEMP)
 {
     const std::string uberPath = Material_GetUberPath(pak, matlAsset, mapEntry);
     BinaryIO uberFile;
@@ -358,7 +361,8 @@ static void Material_AddUberData(CPakFileBuilder* const pak, MaterialAsset_t* co
         uberFile.Read(uberBytes, fileSize);
         staticBufSize = fileSize;
 
-        if (matlAsset->assetVersion >= 23)
+        // S21 static-buffer sizes; an S30 uber is authored at the S30 shader's size.
+        if (matlAsset->assetVersion >= 23 && !pak->IsFlagSet(PF_S30))
         {
             const MaterialShaderType_e t = matlAsset->materialType;
             if ((t == PTCU || t == PTCS) && staticBufSize == 240)
@@ -375,7 +379,7 @@ static void Material_AddUberData(CPakFileBuilder* const pak, MaterialAsset_t* co
             }
         }
 
-        uberBufChunk = pak->CreatePageLump(sizeof(MaterialCPUHeader) + staticBufSize, SF_CPU | SF_TEMP, 8);
+        uberBufChunk = pak->CreatePageLump(sizeof(MaterialCPUHeader) + staticBufSize, pageFlags, 8);
         memcpy(uberBufChunk.data + sizeof(MaterialCPUHeader), uberBytes, staticBufSize);
     }
     else
@@ -411,7 +415,8 @@ static void Material_HandleShaderSet(CPakFileBuilder* const pak, const rapidjson
     material->shaderSet = Pak_ParseGuidFromMap(mapEntry, "shaderSet", "shader set", shaderSetName, true);
 
     if (shaderSetName)
-        ShaderSet_AutoAddShaderSet(pak, material->shaderSet, shaderSetName, material->assetVersion == 12 ? 8 : (material->assetVersion >= 23 ? 12 : 11));
+        ShaderSet_AutoAddShaderSet(pak, material->shaderSet, shaderSetName,
+            material->assetVersion == 12 ? 8 : pak->IsFlagSet(PF_S30) ? 15 : (material->assetVersion >= 23 ? 12 : 11));
 }
 
 extern bool TextureAnim_AutoAddTextureAnim(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath);
@@ -674,13 +679,166 @@ static void Material_InternalAddMaterialV12(CPakFileBuilder* const pak, const Pa
     pak->FinishAsset();
 }
 
+
+// S30 materials carry their dxState in a shared material snapshot ('msnp', 64 bytes:
+// the 48-byte dxState then the shaderset guid). Identical snapshots are one asset.
+static PakGuid_t Material_AddSnapshotS30(CPakFileBuilder* const pak, const uint8_t* const v23)
+{
+    uint8_t snap[64] = {};
+    memcpy(snap, v23 + 0x90, 48);
+
+    // The two S21 depth-pass bits at dxState +0x20 are not S30 snapshot state.
+    *reinterpret_cast<uint32_t*>(snap + 0x20) &= ~0xCu;
+
+    // S30 draws the depth prepass into a depth-only D32 pass (render pass format 15).
+    static const uint8_t s_noBlend[0x20] = {};
+    if (memcmp(snap, s_noBlend, sizeof(s_noBlend)) == 0 && *reinterpret_cast<uint16_t*>(snap + 0x28) == 0)
+        *reinterpret_cast<uint16_t*>(snap + 0x28) = 15;
+
+    // S30 translucent snapshots repeat blend RT1 into RT7.
+    if ((*reinterpret_cast<uint32_t*>(snap + 0x20) & 1) && *reinterpret_cast<uint32_t*>(snap + 0x1C) == 0)
+        memcpy(snap + 0x1C, snap + 0x04, 4);
+
+    memcpy(snap + 0x30, v23 + 0x58, sizeof(PakGuid_t));
+
+    std::string key = "s21port/msnp/";
+    for (const uint8_t b : snap)
+        key += Utils::VFormat("%02x", b);
+
+    const PakGuid_t guid = RTech::StringToGuid(key.c_str());
+
+    if (pak->GetAssetByGuid(guid, nullptr, true))
+        return guid;
+
+    PakAsset_t& asset = pak->BeginAsset(guid, key.c_str());
+    PakPageLump_s hdrChunk = pak->CreatePageLump(sizeof(snap), SF_HEAD, 8);
+    memcpy(hdrChunk.data, snap, sizeof(snap));
+
+    const PakGuid_t shaderSet = *reinterpret_cast<const PakGuid_t*>(snap + 0x30);
+    Pak_RegisterGuidRefAtOffset(shaderSet, 0x30, hdrChunk, asset);
+
+    asset.InitAsset(hdrChunk.GetPointer(), sizeof(snap), PagePtr_t::NullPtr(), 1, AssetType::MSNP);
+    asset.SetHeaderPointer(hdrChunk.data);
+
+    pak->FinishAsset();
+    return guid;
+}
+
+// Bind point of "normalTexture" in the shaderset's pixel shader, 0xFF if it reads none.
+static uint8_t Material_NormalSlotS30(CPakFileBuilder* const pak, const PakGuid_t shaderSetGuid)
+{
+    PakAsset_t* const set = pak->GetAssetByGuid(shaderSetGuid, nullptr, true);
+
+    if (!set || !set->header)
+        Error("Material shaderset 0x%llX is not in this pak; an S30 build ships every shaderset it uses.\n", shaderSetGuid);
+
+    const PakGuid_t ps = reinterpret_cast<const ShaderSetAssetHeader_v12_t*>(set->header)->pixelShader;
+
+    if (!ps)
+        return 0xFF;
+
+    PakAsset_t* const shader = pak->GetAssetByGuid(ps, nullptr, true);
+    const ParsedDXShaderData_t* const parsed = shader ? reinterpret_cast<const ParsedDXShaderData_t*>(shader->PublicData()) : nullptr;
+
+    if (!parsed)
+        Error("Pixel shader 0x%llX of shaderset 0x%llX is not in this pak.\n", ps, shaderSetGuid);
+
+    return parsed->normalTextureSlot;
+}
+
+// S21 v23 (256 bytes) -> S30 v23 (200 bytes). 0x10-0x7F is shared; the rest is
+// re-laid out field by field, and the dxState leaves for the snapshot at 0x08.
+static void Material_MapHeaderS30(CPakFileBuilder* const pak, const uint8_t* const v23, uint8_t* const s30, const PakGuid_t snapshot)
+{
+    const uint8_t uberBufferFlags = v23[0xCB];
+
+    if (uberBufferFlags == 4)
+        Error("Material: inline constant data (uberBufferFlags 4) has no S30 layout.\n");
+
+    if (*reinterpret_cast<const uint16_t*>(v23 + 0xC8) > 0xFF)
+        Error("Material: more than 255 texture animation frames.\n");
+
+    if (*reinterpret_cast<const uint32_t*>(v23 + 0x84))
+        Error("Material: S21 +0x84 is set; its S30 field is unknown.\n");
+
+    memset(s30, 0, 200);
+    memcpy(s30 + 0x08, &snapshot, sizeof(snapshot));
+    memcpy(s30 + 0x10, v23 + 0x10, 0x74);
+    memcpy(s30 + 0x84, v23 + 0x88, 8);
+
+    const PakGuid_t shaderSet = *reinterpret_cast<const PakGuid_t*>(v23 + 0x58);
+    s30[0x8D] = shaderSet ? Material_NormalSlotS30(pak, shaderSet) : 0xFF;
+
+    // Bit 0x10 opts the material into the bindless batched draw, whose pixel shader reads
+    // constants and textures through per-draw indices; converted S21 shaders bind them classically.
+    s30[0x8E] = static_cast<uint8_t>(*reinterpret_cast<const uint32_t*>(v23 + 0xCC) & 0x2);
+
+    memcpy(s30 + 0x90, v23 + 0xC0, 8);
+    memcpy(s30 + 0x98, v23 + 0xEC, 4);
+    s30[0x9C] = v23[0xC8];
+    s30[0x9E] = v23[0xCA];
+    s30[0x9F] = uberBufferFlags;
+    memcpy(s30 + 0xA0, v23 + 0xE4, 4);
+    memcpy(s30 + 0xA4, v23 + 0xE8, 4);
+    memcpy(s30 + 0xA8, v23 + 0xD0, 8);
+    memcpy(s30 + 0xB0, v23 + 0xD8, 8);
+}
+
+static bool Material_ReadS30Template(const rapidjson::Value& matEntry, uint8_t* const out)
+{
+    const char* const hex = JSON_GetValueOrDefault(matEntry, "$s30Template", static_cast<const char*>(nullptr));
+
+    if (!hex)
+        return false;
+
+    if (strlen(hex) != MATL_S30_HEADER_SIZE * 2)
+        Error("Material \"$s30Template\" must be %d hex characters (a %d-byte S30 header).\n", MATL_S30_HEADER_SIZE * 2, MATL_S30_HEADER_SIZE);
+
+    for (size_t i = 0; i < MATL_S30_HEADER_SIZE; ++i)
+    {
+        unsigned int b = 0;
+        if (sscanf_s(hex + i * 2, "%2x", &b) != 1)
+            Error("Material \"$s30Template\" has a non-hex character at %zu.\n", i * 2);
+        out[i] = static_cast<uint8_t>(b);
+    }
+
+    return true;
+}
+
+// Retail S30 template -> this material: 0x10-0x7B (identity, name, surfaces, pass materials,
+// shaderset, texture arrays, sizes, samplers) and the texture animation come from the json;
+// the snapshot and the S30-only fields stay the template's.
+static void Material_MapHeaderS30Template(const uint8_t* const v23, const uint8_t* const templ, uint8_t* const s30)
+{
+    memcpy(s30, templ, MATL_S30_HEADER_SIZE);
+    memcpy(s30 + 0x10, v23 + 0x10, 0x6C);
+    memcpy(s30 + MATL_S30_TEXTURE_ANIMATION, v23 + 0xD0, 8);
+}
+
 static void Material_InternalAddMaterialV15(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, 
     MaterialAsset_t& matlAsset, const rapidjson::Value& matEntry, const rapidjson::Value::ConstMemberIterator texturesIt, const size_t textureCount)
 {
+    const bool s30 = pak->IsFlagSet(PF_S30);
+    alignas(16) uint8_t v23Header[sizeof(MaterialAssetHeader_v15_t)] = {};
+    PakGuid_t snapshot = 0;
+
+    // "$s30Template": a retail S30 material header (200 bytes, hex) the material is authored on.
+    // Its snapshot and every S30-only field are kept; the json supplies identity, textures and passes.
+    uint8_t s30Template[MATL_S30_HEADER_SIZE] = {};
+    const bool hasTemplate = s30 && Material_ReadS30Template(matEntry, s30Template);
+
+    if (s30)
+    {
+        matlAsset.WriteToBuffer(reinterpret_cast<char*>(v23Header));
+        snapshot = hasTemplate ? *reinterpret_cast<const PakGuid_t*>(s30Template + MATL_S30_SNAPSHOT)
+                               : Material_AddSnapshotS30(pak, v23Header);
+    }
+
     PakAsset_t& asset = pak->BeginAsset(assetGuid, assetPath);
 
     // header data chunk and generic struct
-    PakPageLump_s hdrChunk = pak->CreatePageLump(sizeof(MaterialAssetHeader_v15_t), SF_HEAD, 16);
+    PakPageLump_s hdrChunk = s30 ? pak->CreatePageLump(MATL_S30_HEADER_SIZE, SF_HEAD, 8)
+                                 : pak->CreatePageLump(sizeof(MaterialAssetHeader_v15_t), SF_HEAD, 16);
 
     // some var declaration
     size_t textureRefSize = textureCount * sizeof(PakGuid_t); // size of the texture guid section.
@@ -760,32 +918,70 @@ static void Material_InternalAddMaterialV15(CPakFileBuilder* const pak, const Pa
     // textureAnimation moved 0xF8 (v15) -> 0xD0 (v23); register at the version-correct offset so
     // the guidDesc points at the guid the engine actually reads (else guid-consistency error).
     Pak_RegisterGuidRefAtOffset(matlAsset.textureAnimation,
-        matlAsset.assetVersion >= 23 ? offsetof(MaterialAssetHeader_v23_t, textureAnimation)
-                                     : offsetof(MaterialAssetHeader_v15_t, textureAnimation),
+        s30 ? MATL_S30_TEXTURE_ANIMATION
+            : matlAsset.assetVersion >= 23 ? offsetof(MaterialAssetHeader_v23_t, textureAnimation)
+                                           : offsetof(MaterialAssetHeader_v15_t, textureAnimation),
         hdrChunk, asset);
 
     // write header now that we are done setting it up
-    matlAsset.WriteToBuffer(hdrChunk.data);
+    if (s30)
+    {
+        Pak_RegisterGuidRefAtOffset(snapshot, MATL_S30_SNAPSHOT, hdrChunk, asset);
+
+        // AddPointer above already wrote the page pointers into the header; the mapping
+        // rebuilds the header from the pointer-less v23 image, so put them back after it.
+        static const size_t s_ptrFields[] = {
+            offsetof(MaterialAssetHeader_v15_t, materialName), offsetof(MaterialAssetHeader_v15_t, surfaceProp),
+            offsetof(MaterialAssetHeader_v15_t, surfaceProp2), offsetof(MaterialAssetHeader_v15_t, textureHandles),
+            offsetof(MaterialAssetHeader_v15_t, streamingTextureHandles) };
+        PagePtr_t ptrs[_countof(s_ptrFields)];
+        for (size_t i = 0; i < _countof(s_ptrFields); ++i)
+            memcpy(&ptrs[i], hdrChunk.data + s_ptrFields[i], sizeof(PagePtr_t));
+
+        if (hasTemplate)
+            Material_MapHeaderS30Template(v23Header, s30Template, reinterpret_cast<uint8_t*>(hdrChunk.data));
+        else
+            Material_MapHeaderS30(pak, v23Header, reinterpret_cast<uint8_t*>(hdrChunk.data), snapshot);
+
+        for (size_t i = 0; i < _countof(s_ptrFields); ++i)
+            memcpy(hdrChunk.data + s_ptrFields[i], &ptrs[i], sizeof(PagePtr_t));
+    }
+    else
+        matlAsset.WriteToBuffer(hdrChunk.data);
 
     //////////////////////////////////////////
     /// cpu
     size_t dxStaticBufSize = 0;
     PakPageLump_s uberBufChunk;
 
-    Material_AddUberData<MaterialShaderBufferV15>(pak, &matlAsset, matEntry, uberBufChunk, dxStaticBufSize);
+    // An inline template (particles: every retail S30 one) keeps its constants in a permanent page the
+    // header points at. The cpu-backed form instead gets a bindless constant slot that the particle
+    // uncache path cannot release.
+    const bool inlineUber = hasTemplate && s30Template[MATL_S30_UBER_FLAGS] == MATL_S30_UBER_INLINE;
+
+    Material_AddUberData<MaterialShaderBufferV15>(pak, &matlAsset, matEntry, uberBufChunk, dxStaticBufSize,
+        inlineUber ? SF_CPU : SF_CPU | SF_TEMP);
 
     MaterialCPUHeader* cpuhdr = reinterpret_cast<MaterialCPUHeader*>(uberBufChunk.data);
     cpuhdr->dataSize = (uint32_t)dxStaticBufSize;
     cpuhdr->version = 3; // unsure what this value actually is but some cpu headers have
                          // different values. the engine doesn't seem to use it however.
 
+    // A retail template's cpu header value travels with it ("$s30CpuVersion").
+    if (hasTemplate)
+        cpuhdr->version = static_cast<uint32_t>(JSON_GetValueOrDefault(matEntry, "$s30CpuVersion", 3));
+
     pak->AddPointer(uberBufChunk, offsetof(MaterialCPUHeader, dataPtr), uberBufChunk, sizeof(MaterialCPUHeader));
+
+    if (inlineUber)
+        pak->AddPointer(hdrChunk, MATL_S30_INLINE_CPU, uberBufChunk, 0);
 
     //////////////////////////////////////////
 
     // S21 materials are asset version 23; their on-disk header is the same 256-byte
     // v15-family layout, so the only difference from v15 is the version field.
-    asset.InitAsset(hdrChunk.GetPointer(), hdrChunk.size, uberBufChunk.GetPointer(), matlAsset.assetVersion, AssetType::MATL);
+    asset.InitAsset(hdrChunk.GetPointer(), hdrChunk.size, inlineUber ? PagePtr_t::NullPtr() : uberBufChunk.GetPointer(),
+        matlAsset.assetVersion, AssetType::MATL);
     asset.SetHeaderPointer(hdrChunk.data);
 
     pak->FinishAsset();
@@ -849,6 +1045,12 @@ void Assets::AddMaterialAsset_v15(CPakFileBuilder* const pak, const PakGuid_t as
 // S21-native (asset version 23). Same 256-byte v15-family header; only the asset
 // version differs. Consumes RSX's material .json (+ raw .uber via $uber).
 void Assets::AddMaterialAsset_v23(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    Material_InternalAddMaterial(pak, assetGuid, assetPath, &mapEntry, 23);
+}
+
+// S30 client material: the S21 v23 json, written as the 200-byte S30 header plus its snapshot.
+void Assets::AddMaterialAsset_v23_S30(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
 {
     Material_InternalAddMaterial(pak, assetGuid, assetPath, &mapEntry, 23);
 }

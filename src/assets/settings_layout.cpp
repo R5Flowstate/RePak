@@ -411,7 +411,8 @@ static void SettingsLayout_ParseTable(CPakFileBuilder* const pak, const char* co
 
     result.typeMap.resize(numTypeNames);
 
-    uint32_t lastUsedSublayout = 0;
+    // Sub-layout indices need not follow field order (S30 player layout maps its last array to #0).
+    std::vector<size_t> subLayoutFields;
     uint32_t numSubLayouts = 0;
 
     for (size_t i = 0; i < numTypeNames; i++)
@@ -431,16 +432,30 @@ static void SettingsLayout_ParseTable(CPakFileBuilder* const pak, const char* co
         if (typeToUse == SettingsFieldType_e::ST_StaticArray || 
             typeToUse == SettingsFieldType_e::ST_DynamicArray)
         {
-            const uint32_t curLayoutIndex = result.indexMap[i];
-
-            if (numSubLayouts && curLayoutIndex <= lastUsedSublayout)
-            {
-                Error("Settings layout table \"%s\" contains field \"%s\" that is mapped to sub-layout #%u, but this index has already been used.\n",
-                    settingsLayoutFile.c_str(), result.fieldNames[i].c_str(), curLayoutIndex);
-            }
-
-            lastUsedSublayout = numSubLayouts++;
+            subLayoutFields.push_back(i);
+            numSubLayouts++;
         }
+    }
+
+    std::vector<bool> usedSubLayouts(numSubLayouts, false);
+
+    for (const size_t i : subLayoutFields)
+    {
+        const uint32_t curLayoutIndex = result.indexMap[i];
+
+        if (curLayoutIndex >= numSubLayouts)
+        {
+            Error("Settings layout table \"%s\" contains field \"%s\" that is mapped to sub-layout #%u, but only %u sub-layouts exist.\n",
+                settingsLayoutFile.c_str(), result.fieldNames[i].c_str(), curLayoutIndex, numSubLayouts);
+        }
+
+        if (usedSubLayouts[curLayoutIndex])
+        {
+            Error("Settings layout table \"%s\" contains field \"%s\" that is mapped to sub-layout #%u, but this index has already been used.\n",
+                settingsLayoutFile.c_str(), result.fieldNames[i].c_str(), curLayoutIndex);
+        }
+
+        usedSubLayouts[curLayoutIndex] = true;
     }
 
     result.subLayoutCount = numSubLayouts;

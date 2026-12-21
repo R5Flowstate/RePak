@@ -182,6 +182,11 @@ static bool AnimSeq_ParseOrderedDependenciesFromMap(CPakFileBuilder* const pak, 
             }
 
             const char* const name = dependency.GetString();
+
+            // asqd payloads are referenced by their animdesc, not listed as dependencies.
+            if (strncmp(name, "animseq_data/", 13) == 0)
+                continue;
+
             dependencies[AnimSeq_ClassifyDependency(name)].push_back(AnimSeq_GuidFromDependencyName(name));
         }
         else
@@ -489,6 +494,262 @@ void Assets::AddAnimSeqAsset_v11(CPakFileBuilder* const pak, const PakGuid_t ass
     AnimSeq_InternalAddAnimSeq_v11(pak, assetGuid, assetPath);
 }
 
+// S30-native aseq v14: v11 header field offsets, v13 .rseq blob (116 B seqdesc, u16 blend offsets, 48 B animdescs).
+// An animdesc's animDataAsset (+0x18) names its asqd asset. A sibling "<name>_extn" is the streamable slot (+0x38, size +0x1C).
+static constexpr size_t SEQDESC_V13_SIZE = 116;
+static constexpr size_t SEQDESC_V13_NUMBLENDS = 40;
+static constexpr size_t SEQDESC_V13_ANIMINDEXINDEX = 42;
+static constexpr size_t SEQDESC_V13_NUMAUTOLAYERS = 78;
+static constexpr size_t SEQDESC_V13_AUTOLAYERINDEX = 80;
+static constexpr size_t AUTOLAYER_V8_SIZE = 32;
+static constexpr size_t ANIMDESC_V13_SIZE = 48;
+static constexpr size_t ANIMDESC_V13_ANIMDATA = 24;
+
+static bool AnimSeq_ReadFile(const std::string& path, std::vector<uint8_t>& out)
+{
+    BinaryIO input;
+    if (!input.Open(path, BinaryIO::Mode_e::Read))
+        return false;
+
+    out.resize(input.GetSize());
+    input.Read(out.data(), out.size());
+    input.Close();
+    return true;
+}
+
+// Returns the asqd guid of each blend, in blend order, and the offset of each animdesc.
+static std::vector<PakGuid_t> AnimSeq_ReadV13AnimData(const std::vector<uint8_t>& rseq, const char* const assetPath, std::vector<size_t>& animDescOffsets)
+{
+    if (rseq.size() < SEQDESC_V13_SIZE)
+        Error("Animseq \"%s\" is %zu bytes; too small for a v13 sequence descriptor.\n", assetPath, rseq.size());
+
+    uint16_t numBlends = 0;
+    uint16_t animIndexIndex = 0;
+    memcpy(&numBlends, &rseq[SEQDESC_V13_NUMBLENDS], sizeof(numBlends));
+    memcpy(&animIndexIndex, &rseq[SEQDESC_V13_ANIMINDEXINDEX], sizeof(animIndexIndex));
+
+    if (static_cast<size_t>(animIndexIndex) + 2 * static_cast<size_t>(numBlends) > rseq.size())
+        Error("Animseq \"%s\" has a blend table past its end.\n", assetPath);
+
+    std::vector<PakGuid_t> animDataGuids;
+
+    for (uint16_t i = 0; i < numBlends; ++i)
+    {
+        uint16_t animDescOffset = 0;
+        memcpy(&animDescOffset, &rseq[animIndexIndex + 2 * static_cast<size_t>(i)], sizeof(animDescOffset));
+
+        if (static_cast<size_t>(animDescOffset) + ANIMDESC_V13_SIZE > rseq.size())
+            Error("Animseq \"%s\" blend %u points past its end.\n", assetPath, static_cast<unsigned>(i));
+
+        PakGuid_t animDataGuid = 0;
+        memcpy(&animDataGuid, &rseq[animDescOffset + ANIMDESC_V13_ANIMDATA], sizeof(animDataGuid));
+
+        animDescOffsets.push_back(animDescOffset);
+        animDataGuids.push_back(animDataGuid);
+    }
+
+    return animDataGuids;
+}
+
+// Autolayers are mstudioautolayer_v8_t records; the sequence guid leads each 32-byte record.
+static void AnimSeq_ReadV13AutoLayers(const std::vector<uint8_t>& rseq, const char* const assetPath, std::vector<size_t>& autoLayerOffsets, std::vector<PakGuid_t>& autoLayerGuids)
+{
+    uint16_t numAutoLayers = 0;
+    uint16_t autoLayerIndex = 0;
+    memcpy(&numAutoLayers, &rseq[SEQDESC_V13_NUMAUTOLAYERS], sizeof(numAutoLayers));
+    memcpy(&autoLayerIndex, &rseq[SEQDESC_V13_AUTOLAYERINDEX], sizeof(autoLayerIndex));
+
+    if (static_cast<size_t>(autoLayerIndex) + AUTOLAYER_V8_SIZE * static_cast<size_t>(numAutoLayers) > rseq.size())
+        Error("Animseq \"%s\" has an autolayer table past its end.\n", assetPath);
+
+    for (uint16_t i = 0; i < numAutoLayers; ++i)
+    {
+        const size_t offset = autoLayerIndex + AUTOLAYER_V8_SIZE * static_cast<size_t>(i);
+        PakGuid_t guid = 0;
+        memcpy(&guid, &rseq[offset], sizeof(guid));
+
+        autoLayerOffsets.push_back(offset);
+        autoLayerGuids.push_back(guid);
+    }
+}
+
+static void AnimSeq_InternalAddAnimSeqData(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath)
+{
+    std::vector<uint8_t> blob;
+    if (!AnimSeq_ReadFile(pak->GetAssetPath() + assetPath, blob) || blob.empty())
+        Error("Failed to read animseq data \"%s\".\n", assetPath);
+
+    PakAsset_t& asset = pak->BeginAsset(assetGuid, assetPath);
+
+    PakPageLump_s hdrLump = pak->CreatePageLump(8, SF_HEAD, 8);
+    PakPageLump_s dataLump = pak->CreatePageLump(blob.size(), SF_CPU, 8);
+    memcpy(dataLump.data, blob.data(), blob.size());
+
+    pak->AddPointer(hdrLump, 0, dataLump, 0);
+
+    asset.InitAsset(hdrLump.GetPointer(), 8, PagePtr_t::NullPtr(), ASQD_VERSION_V1, AssetType::ASQD);
+    asset.SetHeaderPointer(hdrLump.data);
+
+    pak->FinishAsset();
+}
+
+static void AnimSeq_AutoAddAnimData(CPakFileBuilder* const pak, const PakGuid_t guid)
+{
+    if (pak->GetAssetByGuid(guid, nullptr, true))
+        return;
+
+    char assetPath[64];
+    snprintf(assetPath, sizeof(assetPath), "animseq_data/0x%016llX.asqd", static_cast<unsigned long long>(guid));
+
+    if (!fs::exists(pak->GetAssetPath() + assetPath))
+        Error("Animseq data 0x%016llX is missing from the build (expected \"%s\").\n", static_cast<unsigned long long>(guid), assetPath);
+
+    Debug("Auto-adding 'asqd' asset \"%s\".\n", assetPath);
+    AnimSeq_InternalAddAnimSeqData(pak, guid, assetPath);
+}
+
+static void AnimSeq_InternalAddAnimSeq_v14(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath)
+{
+    const std::string rseqFilePath = pak->GetAssetPath() + assetPath;
+    std::vector<uint8_t> rseq;
+    if (!AnimSeq_ReadFile(rseqFilePath, rseq))
+        Error("Failed to open animseq asset \"%s\".\n", assetPath);
+
+    std::vector<size_t> animDescOffsets;
+    const std::vector<PakGuid_t> animDataGuids = AnimSeq_ReadV13AnimData(rseq, assetPath, animDescOffsets);
+
+    std::vector<size_t> autoLayerOffsets;
+    std::vector<PakGuid_t> autoLayerGuids;
+    AnimSeq_ReadV13AutoLayers(rseq, assetPath, autoLayerOffsets, autoLayerGuids);
+
+    for (const PakGuid_t animDataGuid : animDataGuids)
+    {
+        if (animDataGuid)
+            AnimSeq_AutoAddAnimData(pak, animDataGuid);
+    }
+
+    std::vector<uint8_t> extn;
+    const std::string extnFilePath = rseqFilePath + "_extn";
+    if (fs::exists(extnFilePath) && !AnimSeq_ReadFile(extnFilePath, extn))
+        Error("Failed to read animseq extension for \"%s\".\n", assetPath);
+
+    std::vector<PakGuid_t> dependencies[ASEQ_DEP_COUNT];
+    AnimSeq_ParseOrderedDependenciesFromMap(pak, assetPath, dependencies);
+
+    // An autolayer's sequence is carried by its autolayer record, not by the effect list.
+    std::vector<PakGuid_t>& generic = dependencies[ASEQ_DEP_GENERIC];
+    generic.erase(std::remove_if(generic.begin(), generic.end(), [&](const PakGuid_t guid) {
+        return std::find(autoLayerGuids.begin(), autoLayerGuids.end(), guid) != autoLayerGuids.end();
+    }), generic.end());
+
+    const size_t numDependencies = dependencies[ASEQ_DEP_GENERIC].size() + dependencies[ASEQ_DEP_MODEL].size() + dependencies[ASEQ_DEP_SETTINGS].size();
+    const size_t dependenciesBufSize = numDependencies * sizeof(PakGuid_t);
+    const size_t rseqNameBufLen = strlen(assetPath) + 1;
+
+    const size_t nameOffset = dependenciesBufSize;
+    const size_t dataOffset = nameOffset + rseqNameBufLen;
+    const size_t extnOffset = IALIGN8(dataOffset + rseq.size());
+    const size_t dataBufSize = extn.empty() ? dataOffset + rseq.size() : extnOffset + extn.size();
+
+    PakAsset_t& asset = pak->BeginAsset(assetGuid, assetPath);
+
+    PakPageLump_s hdrLump = pak->CreatePageLump(sizeof(AnimSeqAssetHeader_v11_t), SF_HEAD, 8);
+    AnimSeqAssetHeader_v11_t* const hdr = reinterpret_cast<AnimSeqAssetHeader_v11_t*>(hdrLump.data);
+
+    PakPageLump_s dataLump = pak->CreatePageLump(dataBufSize, SF_CPU, 8);
+    asset.ExpandGuidBuf(numDependencies + animDataGuids.size() + autoLayerGuids.size());
+
+    // Stock layout: prop models, then effects, then anim window settings.
+    constexpr AseqDependencyType_e writeOrder[ASEQ_DEP_COUNT] = { ASEQ_DEP_MODEL, ASEQ_DEP_GENERIC, ASEQ_DEP_SETTINGS };
+
+    size_t bufferBase = 0;
+    for (const AseqDependencyType_e i : writeOrder)
+    {
+        const std::vector<PakGuid_t>& set = dependencies[i];
+        if (set.empty())
+            continue;
+
+        if (i == ASEQ_DEP_MODEL)
+        {
+            pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, pModels), dataLump, bufferBase);
+            hdr->numModels = (uint16_t)set.size();
+        }
+        else if (i == ASEQ_DEP_SETTINGS)
+        {
+            pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, pSettings), dataLump, bufferBase);
+            hdr->numAnimWindows = (uint16_t)set.size();
+        }
+        else
+        {
+            pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, pEffects), dataLump, bufferBase);
+        }
+
+        for (size_t j = 0; j < set.size(); j++)
+        {
+            reinterpret_cast<PakGuid_t*>(&dataLump.data[bufferBase])[j] = set[j];
+            Pak_RegisterGuidRefAtOffset(set[j], bufferBase + (j * sizeof(PakGuid_t)), dataLump, asset);
+        }
+
+        bufferBase += set.size() * sizeof(PakGuid_t);
+    }
+
+    memcpy(dataLump.data + nameOffset, assetPath, rseqNameBufLen);
+    memcpy(dataLump.data + dataOffset, rseq.data(), rseq.size());
+
+    // Blends may share an animdesc; a slot listed twice is fixed up twice, and the second pass
+    // reads a pointer as a guid (S30 "Pak file consistency error").
+    std::vector<size_t> registeredDescs;
+    for (size_t i = 0; i < animDataGuids.size(); ++i)
+    {
+        if (!animDataGuids[i] || std::find(registeredDescs.begin(), registeredDescs.end(), animDescOffsets[i]) != registeredDescs.end())
+            continue;
+        registeredDescs.push_back(animDescOffsets[i]);
+        Pak_RegisterGuidRefAtOffset(animDataGuids[i], dataOffset + animDescOffsets[i] + ANIMDESC_V13_ANIMDATA, dataLump, asset);
+    }
+
+    for (size_t i = 0; i < autoLayerGuids.size(); ++i)
+    {
+        if (autoLayerGuids[i])
+            Pak_RegisterGuidRefAtOffset(autoLayerGuids[i], dataOffset + autoLayerOffsets[i], dataLump, asset);
+    }
+
+    pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, szname), dataLump, nameOffset);
+    pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, data), dataLump, dataOffset);
+
+    if (!extn.empty())
+    {
+        memcpy(dataLump.data + extnOffset, extn.data(), extn.size());
+        hdr->streamableDataSize = static_cast<uint32_t>(extn.size());
+        pak->AddPointer(hdrLump, offsetof(AnimSeqAssetHeader_v11_t, streamableDataTempMem), dataLump, extnOffset);
+    }
+
+    asset.InitAsset(hdrLump.GetPointer(), sizeof(AnimSeqAssetHeader_v11_t), PagePtr_t::NullPtr(), ASEQ_VERSION_V14, AssetType::ASEQ);
+    asset.SetHeaderPointer(hdrLump.data);
+
+    pak->FinishAsset();
+}
+
+void Assets::AddAnimSeqAsset_v14(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    UNUSED(mapEntry);
+    AnimSeq_InternalAddAnimSeq_v14(pak, assetGuid, assetPath);
+}
+
+// The asqd file name carries the guid, so a manifest guid must agree with it.
+void Assets::AddAnimSeqDataAsset_v1(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+{
+    UNUSED(mapEntry);
+
+    char expectedName[32];
+    snprintf(expectedName, sizeof(expectedName), "0x%016llX.asqd", static_cast<unsigned long long>(assetGuid));
+    const char* const fileName = strrchr(assetPath, '/');
+
+    if (!fileName || strcmp(fileName + 1, expectedName) != 0)
+        Error("Animseq data \"%s\" must be named \"%s\"; set \"$guid\" to match.\n", assetPath, expectedName);
+
+    AnimSeq_InternalAddAnimSeqData(pak, assetGuid, assetPath);
+}
+
 PakGuid_t* AnimSeq_AutoAddSequenceRefs(CPakFileBuilder* const pak, uint32_t* const sequenceCount, const rapidjson::Value& mapEntry)
 {
     rapidjson::Value::ConstMemberIterator sequencesIt;
@@ -531,6 +792,8 @@ PakGuid_t* AnimSeq_AutoAddSequenceRefs(CPakFileBuilder* const pak, uint32_t* con
                 // PF_DEDI too, so both entry points stay consistent.
                 if (pak->IsFlagSet(PF_DEDI))
                     AnimSeq_InternalAddAnimSeq(pak, guid, sequenceName);
+                else if (pak->IsFlagSet(PF_S30))
+                    AnimSeq_InternalAddAnimSeq_v14(pak, guid, sequenceName);
                 else
                     AnimSeq_InternalAddAnimSeq_v11(pak, guid, sequenceName);
             }

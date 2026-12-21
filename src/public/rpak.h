@@ -41,6 +41,7 @@
 #define TYPE_MT4A	MAKE_FOURCC('m', 't', '4', 'a') // mt4a
 #define TYPE_ASEQ	MAKE_FOURCC('a', 's', 'e', 'q') // aseq
 #define TYPE_ARIG	MAKE_FOURCC('a', 'r', 'i', 'g') // arig
+#define TYPE_ASQD	MAKE_FOURCC('a', 's', 'q', 'd') // asqd
 #define TYPE_SHDS	MAKE_FOURCC('s', 'h', 'd', 's') // shds
 #define TYPE_SHDR	MAKE_FOURCC('s', 'h', 'd', 'r') // shdr
 #define TYPE_RSON	MAKE_FOURCC('r', 's', 'o', 'n') // rson
@@ -51,6 +52,7 @@
 #define TYPE_EFCT	MAKE_FOURCC('e', 'f', 'c', 't') // efct
 #define TYPE_WEPN	MAKE_FOURCC('w', 'e', 'p', 'n') // wepn
 #define TYPE_IMPA	MAKE_FOURCC('i', 'm', 'p', 'a') // impa
+#define TYPE_MSNP	MAKE_FOURCC('m', 's', 'n', 'p') // msnp
 
 enum class AssetType : uint32_t
 {
@@ -73,6 +75,7 @@ enum class AssetType : uint32_t
 	MT4A = TYPE_MT4A, // material for aspect
 	ASEQ = TYPE_ASEQ, // animation sequence
 	ARIG = TYPE_ARIG, // animation rig
+	ASQD = TYPE_ASQD, // animation sequence data
 	SHDS = TYPE_SHDS, // shaderset
 	SHDR = TYPE_SHDR, // shader
 	RSON = TYPE_RSON, // rson file
@@ -82,7 +85,8 @@ enum class AssetType : uint32_t
 	RMAP = TYPE_RMAP, // map asset
 	EFCT = TYPE_EFCT, // particle effect
 	WEPN = TYPE_WEPN, // weapon definition
-	IMPA = TYPE_IMPA  // impact table
+	IMPA = TYPE_IMPA, // impact table
+	MSNP = TYPE_MSNP  // material snapshot (S30)
 };
 
 #pragma pack(push, 1)

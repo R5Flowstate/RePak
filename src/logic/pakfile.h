@@ -40,6 +40,7 @@ struct PakAssetHandler_s
 	PakAssetAddFunc_t func_r2;
 	PakAssetAddFunc_t func_r5;
 	PakAssetAddFunc_t func_r5_dedi; // optional: S3 dedicated-server writer (pak v8), selected when PF_DEDI is set; null = fall back to func_r5
+	PakAssetAddFunc_t func_r5_s30 = nullptr; // optional: S30 client writer, selected when PF_S30 is set; null = the S21 writer is also valid on S30
 };
 
 struct PakAssetHasher_s
@@ -78,6 +79,7 @@ public:
 	// inlines
 	//----------------------------------------------------------------------------
 	inline bool IsFlagSet(const int flag) const { return m_buildSettings->IsFlagSet(flag); };
+	inline const CBuildSettings* GetBuildSettings() const { return m_buildSettings; }
 
 	inline size_t GetAssetCount() const { return m_assets.size(); };
 	inline uint16_t GetNumPages() const { return m_pageBuilder.GetPageCount(); };
