@@ -386,7 +386,7 @@ static void Shader_EmitV21Asset(CPakFileBuilder* const pak, const char* const as
 	hdr->envType = 0xFF;
 	hdr->variantStride = static_cast<uint8_t>(variantStride);
 	hdr->dims[1] = static_cast<uint8_t>(pathStride);
-	hdr->srvComboBits = type == eShaderType::Pixel ? parsed->srvComboBits : 0;
+	hdr->srvComboBits = type == eShaderType::Pixel ? parsed->srvComboBits : type == eShaderType::Vertex ? parsed->vertexSrvComboBits : 0;
 
 	PakPageLump_s hwChunk = pak->CreatePageLump(24 * count, SF_CPU, 8);
 	PakPageLump_s flagsChunk = pak->CreatePageLump(16 * count, SF_CPU, 8);

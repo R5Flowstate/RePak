@@ -39,7 +39,7 @@ S30 client writers (`"target": "s30"` in the build settings):
 | matl | 23 | S30 200-byte header + snapshot block; `$s30Template`, `$s30CpuVersion` |
 | shdr | 21 | authored HLSL via `s30Dxc` (signed, constant buffers only) or converted DXIL from `s30ShaderDir` |
 | shds | 15 | S30 shader set |
-| efct | 35 | S30 baked ParticleDefinition |
+| efct | 36 | S30 baked ParticleDefinition |
 
 `"target"` defaults to `"s21"`. An S30 build takes `s30ShaderDir` (converted
 DXIL files) and/or `s30Dxc` (or `R5F_S30_DXC`); a dedi build cannot target S30.

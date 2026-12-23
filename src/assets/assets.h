@@ -34,7 +34,7 @@
 #define FONT_VERSION 7
 #define WRAP_VERSION 7
 #define EFCT_VERSION_V16 16 // S21-native particle effect (24-byte GUID-reference-graph subheader)
-#define EFCT_VERSION_V35 35 // S30 particle effect (same subheader and page layout as v16)
+#define EFCT_VERSION_V36 36 // S30 particle effect (same subheader and page layout as v16)
 
 namespace Assets
 {
@@ -97,5 +97,5 @@ namespace Assets
 	void AddWrapAsset_v7(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry);
 
 	void AddEffectAsset_v16(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry);
-	void AddEffectAsset_v35(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry);
+	void AddEffectAsset_v36(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry);
 };

@@ -172,6 +172,7 @@ struct ParsedDXShaderData_t
 
 	// SHADER_SRV_COMBO_UBER_PS_* bits of the material textures (bind point < 40) a pixel shader reads.
 	uint64_t srvComboBits = 0;
+	uint64_t vertexSrvComboBits = 0; // vertex shaders number their combo bits separately
 	std::string unknownComboTexture; // a material texture with no combo bit
 
 	void EnableFlag(UINT flag) { foundFlags |= flag; };
@@ -187,6 +188,7 @@ public:
 
 	// SHADER_SRV_COMBO_UBER_PS_* bit of an uber material texture semantic, -1 if it has none.
 	static int GetSrvComboBit(const char* textureName);
+	static int GetVertexSrvComboBit(const char* textureName);
 
 	// Pointer to a container part ("ISG1", "PSV0", ...) and its size, or nullptr.
 	static const char* FindContainerPart(const char* container, size_t containerLen, uint32_t fourCC, uint32_t* outSize);

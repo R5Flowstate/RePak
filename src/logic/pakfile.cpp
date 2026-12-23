@@ -45,7 +45,7 @@ static std::unordered_set<PakAssetHandler_s, PakAssetHasher_s> s_pakAssetHandler
 	{"font", PakAssetScope_e::kClientOnly, Assets::AddFontAtlasAsset_v7, Assets::AddFontAtlasAsset_v7},
 	{"wrap", PakAssetScope_e::kAll, nullptr, Assets::AddWrapAsset_v7},
 	{"rmap", PakAssetScope_e::kAll, nullptr, Assets::AddMapAsset_v4},
-	{"efct", PakAssetScope_e::kClientOnly, nullptr, Assets::AddEffectAsset_v16, nullptr, Assets::AddEffectAsset_v35}
+	{"efct", PakAssetScope_e::kClientOnly, nullptr, Assets::AddEffectAsset_v16, nullptr, Assets::AddEffectAsset_v36}
 };
 
 void CPakFileBuilder::AddJSONAsset(const PakAssetHandler_s& assetHandler, const char* const assetPath, const rapidjson::Value& file)

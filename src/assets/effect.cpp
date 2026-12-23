@@ -25,7 +25,7 @@ static bool Effect_ReadGuidArray(const std::string& path, std::vector<PakGuid_t>
 	return true;
 }
 
-// efct v16 / v35: 24-byte GUID-array header + cpu blob. Pointers in the blob are blob-relative.
+// efct v16 / v36: 24-byte GUID-array header + cpu blob. Pointers in the blob are blob-relative.
 // The two builds share the header, the blob's leading 0x28 bytes and the page layout; the blob
 // itself (parms size, operator and child-info strides) is the converter's.
 static void Effect_InternalAdd(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const int assetVersion)
@@ -131,8 +131,8 @@ void Assets::AddEffectAsset_v16(CPakFileBuilder* const pak, const PakGuid_t asse
 	Effect_InternalAdd(pak, assetGuid, assetPath, EFCT_VERSION_V16);
 }
 
-void Assets::AddEffectAsset_v35(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
+void Assets::AddEffectAsset_v36(CPakFileBuilder* const pak, const PakGuid_t assetGuid, const char* const assetPath, const rapidjson::Value& mapEntry)
 {
 	UNUSED(mapEntry);
-	Effect_InternalAdd(pak, assetGuid, assetPath, EFCT_VERSION_V35);
+	Effect_InternalAdd(pak, assetGuid, assetPath, EFCT_VERSION_V36);
 }

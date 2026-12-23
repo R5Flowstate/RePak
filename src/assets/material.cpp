@@ -577,6 +577,7 @@ static void Material_InternalAddMaterialV12(CPakFileBuilder* const pak, const Pa
         PakPageLump_s nameChunk = pak->CreatePageLump(nameBufLen, SF_CPU | SF_DEV, 1);
 
         memcpy(nameChunk.data, matlAsset.name.c_str(), nameBufLen);
+        std::replace(nameChunk.data, nameChunk.data + nameBufLen, '/', '\\');
         pak->AddPointer(hdrChunk, offsetof(MaterialAssetHeader_v12_t, materialName), nameChunk, 0);
     }
 

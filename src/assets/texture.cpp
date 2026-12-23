@@ -211,7 +211,8 @@ static void Texture_InternalAddTexture(CPakFileBuilder* const pak, const PakGuid
         isStreamableOpt = true;
 
     /*MIPMAP HANDLING*/
-    hdr->arraySize = arraySize;
+    // Titanfall 2 writes 0 for a single texture.
+    hdr->arraySize = (pak->GetVersion() == 7 && arraySize == 1) ? 0 : arraySize;
     std::vector<std::vector<mipLevel_t>> textureArray(arraySize);
 
     for (auto& mips : textureArray)
@@ -325,6 +326,10 @@ static void Texture_InternalAddTexture(CPakFileBuilder* const pak, const PakGuid
         {
             PakPageLump_s nameChunk = pak->CreatePageLump(stemLen + 1, SF_CPU | SF_DEV, 1);
             memcpy(nameChunk.data, pathStem, stemLen + 1);
+
+            // Titanfall 2 stores asset names with backslashes.
+            if (pak->GetVersion() == 7)
+                std::replace(nameChunk.data, nameChunk.data + stemLen, '/', '\\');
 
             pak->AddPointer(hdrChunk, offsetof(TextureAssetHeader_t, name), nameChunk, 0);
         }

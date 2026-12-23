@@ -640,7 +640,15 @@ static void Model_InternalAddModel(CPakFileBuilder* const pak, const PakGuid_t a
     // .vg_static size (matches kral's static-prop 0x2C byte-for-byte).
     BinaryIO vgStaticInput;
     const std::string vgStaticFile = Utils::ChangeExtension(rmdlFilePath, ".vg_static");
-    if (vgStaticInput.Open(vgStaticFile, BinaryIO::Mode_e::Read))
+    bool hasStaticVg = vgStaticInput.Open(vgStaticFile, BinaryIO::Mode_e::Read);
+    // The S30 client copies this cache at load for every static prop and dies on a null one.
+    if (!hasStaticVg && s30 && (*reinterpret_cast<const int*>(rmdlBuf) & 0x10))
+    {
+        hasStaticVg = vgStaticInput.Open(Utils::ChangeExtension(rmdlFilePath, ".vg"), BinaryIO::Mode_e::Read);
+        if (!hasStaticVg)
+            Error("Model \"%s\" is a static prop without a .vg_static or .vg file.\n", assetPath);
+    }
+    if (hasStaticVg)
     {
         const size_t vgStaticSize = vgStaticInput.GetSize();
         if (vgStaticSize)

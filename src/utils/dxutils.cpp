@@ -498,6 +498,10 @@ bool DXUtils::GetParsedShaderData(const char* bytecode, size_t /*bytecodeLen*/, 
 						else if (strlen(texName) > 7 && !strcmp(texName + strlen(texName) - 7, "Texture") && outData->unknownComboTexture.empty())
 							outData->unknownComboTexture = texName;
 
+						const int vertexComboBit = DXUtils::GetVertexSrvComboBit(texName);
+						if (vertexComboBit >= 0)
+							outData->vertexSrvComboBits |= 1ull << vertexComboBit;
+
 						if (!strcmp(texName, "normalTexture"))
 							outData->normalTextureSlot = static_cast<uint8_t>(resource->BindPoint);
 					}
@@ -533,6 +537,21 @@ int DXUtils::GetSrvComboBit(const char* textureName)
 	// Bits 30..33 are not mapped; 34 is set by every S30 PS that binds layerBlendTexture and by no other.
 	if (!strcmp(textureName, "layerBlendTexture"))
 		return 34;
+
+	return -1;
+}
+
+int DXUtils::GetVertexSrvComboBit(const char* textureName)
+{
+	static const char* const s_comboTextures[] = {
+		"vertexDisplacementTexture", "uvDistortionTexture", "uvDistortion2Texture",
+	};
+
+	for (int i = 0; i < ARRAYSIZE(s_comboTextures); ++i)
+	{
+		if (!strcmp(s_comboTextures[i], textureName))
+			return i;
+	}
 
 	return -1;
 }
